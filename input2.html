@@ -118,14 +118,26 @@
   // Utility: normalize string
   const norm = s => ('' + (s||'')).trim().toLowerCase();
 
-  // Fetch CSV and parse into 2D array
-  async function fetchCSV(url) {
-    const cache = '&_ts=' + Date.now();
-    const res = await fetch(url + cache, {cache:'no-store'});
-    if (!res.ok) throw new Error('CSV fetch failed: ' + res.status);
+  // Refuse Google's HTML error/login pages and invalid CSV instead of silently
+  // treating them as spreadsheet rows.
+  async function fetchCSV(url, sheetName) {
+    const separator = url.includes('?') ? '&' : '?';
+    const res = await fetch(`${url}${separator}_ts=${Date.now()}`, {cache:'no-store'});
+    if (!res.ok) throw new Error(`${sheetName}: Google returned HTTP ${res.status}`);
     const text = await res.text();
-    const parsed = Papa.parse(text.trim(), {skipEmptyLines:true}).data;
-    return parsed;
+    if (!text.trim() || /^\s*(?:<!doctype\s+html|<html\b)/i.test(text)) {
+      throw new Error(`${sheetName}: Google did not return CSV data. Check Publish to web permissions and the sheet URL.`);
+    }
+    const parsed = Papa.parse(text.replace(/^\uFEFF/, ''), {skipEmptyLines:'greedy'});
+    if (parsed.errors.length) throw new Error(`${sheetName}: CSV parse error: ${parsed.errors[0].message}`);
+    const table = parsed.data;
+    if (table.length < 3 || table[0].length < 1) {
+      throw new Error(`${sheetName}: published sheet has too few rows or columns`);
+    }
+    if (sheetName === 'Effectiveness' && !table.slice(0, 3).some(row => row.length > 2)) {
+      throw new Error('Effectiveness: product columns not found');
+    }
+    return table;
   }
 
   // Choose start index similar to previous heuristics (header row, product-names row, data from 2)
@@ -320,7 +332,7 @@
         const name=row[1]||'Unnamed';
         const val=parseFloat(row[col])||0;
         if(name.toLowerCase()==='only acceptable side effects') hasAcceptable=true;
-        if(val>0) effects.push({name,val});
+        if(val>0) effects.push({name,value:val});
       }
     }
     if(!hasAcceptable) effects.unshift({name:'Only acceptable side effects', value:0});
@@ -583,7 +595,7 @@
     const loading = document.getElementById('loading');
     try{
       loading.textContent = 'Loading CSVs…';
-      const [p,c,e] = await Promise.all([fetchCSV(PRODUCTS_CSV), fetchCSV(CONDITIONS_CSV), fetchCSV(EFFECTIVENESS_CSV)]);
+      const [p,c,e] = await Promise.all([fetchCSV(PRODUCTS_CSV, 'Products'), fetchCSV(CONDITIONS_CSV, 'Conditions'), fetchCSV(EFFECTIVENESS_CSV, 'Effectiveness')]);
       productsTable = p || []; conditionsTable = c || []; effectTable = e || [];
       // optional: display raw html in debug area for parity (kept but hidden)
       document.getElementById('spreadsheet1').innerHTML = '<!-- products loaded -->';
@@ -603,7 +615,7 @@
       console.log('CSV load complete.');
     }catch(err){
       console.error('Load error', err);
-      loading.textContent = 'Error loading CSVs — check console.';
+      loading.textContent = `Unable to load spreadsheet data: ${err.message}`;
     }
   }
 
