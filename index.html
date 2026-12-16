@@ -239,79 +239,68 @@
   <div id="loading">Loading data...</div>
 
   <script>
+        // Read Google's published CSV and reconstruct the same DOM table used by the original UI.
+    // The rest of this page deliberately continues to use its original table-based logic.
+    function parsePublishedCSV(csv) {
+      const rows = [];
+      let row = [], field = '', inQuotes = false;
+      const text = csv.replace(/^\uFEFF/, '');
+      for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        if (inQuotes) {
+          if (char === '"' && text[i + 1] === '"') { field += '"'; i++; }
+          else if (char === '"') inQuotes = false;
+          else field += char;
+        } else if (char === '"' && field === '') {
+          inQuotes = true;
+        } else if (char === ',') {
+          row.push(field); field = '';
+        } else if (char === '\r' || char === '\n') {
+          row.push(field); field = '';
+          if (row.some(value => value.trim() !== '')) rows.push(row);
+          row = [];
+          if (char === '\r' && text[i + 1] === '\n') i++;
+        } else field += char;
+      }
+      if (inQuotes) throw new Error('Incomplete quoted field in Google Sheets CSV');
+      row.push(field);
+      if (row.some(value => value.trim() !== '')) rows.push(row);
+      return rows;
+    }
+
     async function fetchSpreadsheetData(url) {
-  try {
-    console.log('Fetching data from:', url);
-    const cacheBuster = `&timestamp=${new Date().getTime()}`;
-    const response = await fetch(url + cacheBuster, {
-      cache: 'no-store',
-      headers: {
-        'Pragma': 'no-cache',
-        'Cache-Control': 'no-cache'
+      // Each original pubhtml URL points at the same sheet as its published CSV URL.
+      const csvURL = url.replace('/pubhtml?', '/pub?') + '&output=csv';
+      const response = await fetch(csvURL + '&_ts=' + Date.now(), { cache: 'no-store' });
+      if (!response.ok) throw new Error('Google Sheets returned HTTP ' + response.status);
+      const csv = await response.text();
+      if (/^\s*<!doctype html|^\s*<html[\s>]/i.test(csv)) {
+        throw new Error('Google Sheets returned HTML instead of published CSV');
       }
-    });
-    
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`);
-    }
-    
-    const html = await response.text();
-    console.log('Received HTML response length:', html.length);
-    
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
-    
-    const title = doc.querySelector('title')?.textContent || '';
-    const table = doc.querySelector('table');
-    
-    if (!table) {
-      console.error('No table found in response HTML');
-      throw new Error('No table found in spreadsheet data');
-    }
+      const rows = parsePublishedCSV(csv);
+      if (rows.length < 3) throw new Error('Google Sheets returned no usable spreadsheet rows');
 
-    const rows = table.querySelectorAll('tr');
-    console.log('Found rows:', rows.length);
-    
-    if (!rows || rows.length === 0) {
-      console.error('No rows found in table');
-      return {
-        title: 'Nothing Found',
-        tableHtml: '<p>Nothing found</p>',
-        table: null
-      };
-    }
-
-    const headerRow = rows[0];
-    if (headerRow) {
-      const cells = headerRow.querySelectorAll('td');
-      cells.forEach(cell => {
-        const content = cell.innerHTML;
-        const th = document.createElement('th');
-        th.innerHTML = content;
-        cell.replaceWith(th);
+      const table = document.createElement('table');
+      const tbody = document.createElement('tbody');
+      table.appendChild(tbody);
+      rows.forEach((values, index) => {
+        const tr = document.createElement('tr');
+        values.forEach(value => {
+          const cell = document.createElement(index === 0 ? 'th' : 'td');
+          cell.textContent = value;
+          tr.appendChild(cell);
+        });
+        tbody.appendChild(tr);
       });
+      // Preserve the homepage's original exclusion of empty first-column rows.
+      Array.from(tbody.querySelectorAll('tr')).slice(1).forEach(tr => {
+        const firstCell = tr.querySelector('td');
+        if (!firstCell || firstCell.textContent.trim() === '') tr.remove();
+      });
+      return { title: '', tableHtml: table.outerHTML, table };
     }
-    
-    Array.from(rows).forEach((row, index) => {
-      if (index === 0) return; 
-      const firstCell = row.querySelector('td');
-      if (!firstCell || firstCell.textContent.trim() === '') {
-        row.remove();
-      }
-    });
 
-    return { title, tableHtml: table.outerHTML, table };
-  } catch (error) {
-    console.error('Error fetching spreadsheet:', error);
-    return { 
-      title: 'Error',
-      tableHtml: `<p class="error">Error loading spreadsheet data: ${error.message}</p>`,
-      table: null
-    };
-  }
-}
-
-const spreadsheet1URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTww6fpAXf2v9iAoHDaMmlT44fgIggpFPAKubK9xRsDQfpdnquC3JYt2sL54Mn6Bgl-ld3jjQR7QIXP/pubhtml?gid=0&single=true';
+    const spreadsheet1URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTww6fpAXf2v9iAoHDaMmlT44fgIggpFPAKubK9xRsDQfpdnquC3JYt2sL54Mn6Bgl-ld3jjQR7QIXP/pubhtml?gid=0&single=true';
 const spreadsheet2URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQDPYraFDktD7EtJ7T06_FGu4fszOWQ0cA0Yr0DsP3B6N9WYRofdReaZKurPsWEMW1-kelb9RTGGgps/pubhtml?gid=0&single=true';
 const spreadsheet3URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQDPYraFDktD7EtJ7T06_FGu4fszOWQ0cA0Yr0DsP3B6N9WYRofdReaZKurPsWEMW1-kelb9RTGGgps/pubhtml?gid=1303283638&single=true';
 
